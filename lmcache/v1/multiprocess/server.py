@@ -25,6 +25,7 @@ from lmcache.v1.distributed.config import (
     StorageManagerConfig,
     add_storage_manager_args,
     parse_args_to_config,
+    validate_l1_numa_sharding_compatibility,
 )
 from lmcache.v1.distributed.storage_manager import StorageManager
 from lmcache.v1.mp_observability.config import (
@@ -71,7 +72,6 @@ from lmcache.v1.multiprocess.transport.base import RequestServer
 from lmcache.v1.multiprocess.transport.server_factory import create_request_server
 from lmcache.v1.platform.base.cache_context import BaseCacheContext
 from lmcache.v1.platform.ipc_policy import set_isolated_ipc
-from lmcache.v1.transport.zmq import ZMQ_MIGRATION_DOC_URL
 
 if TYPE_CHECKING:
     # First Party
@@ -388,6 +388,12 @@ def _start_cache_server(
         event_bus, obs_config, storage_manager_config, instance_id=mp_config.instance_id
     )
 
+    validate_l1_numa_sharding_compatibility(
+        storage_manager_config,
+        p2p_enabled=mp_config.p2p_config.enabled,
+        transfer_mode=mp_config.supported_transfer_mode,
+    )
+
     # When the engine-driven path is loaded (auto or engine_driven):
     # apply shm_name from mp_config and verify capacity.
     if (
@@ -476,14 +482,6 @@ def _start_cache_server(
         InitializeL2ConnectorUsage(event_bus, ctx.storage_manager)
         InitializeL1Usage(event_bus, ctx.storage_manager)
 
-        transport = mp_config.transport
-        if transport == "zmq":
-            logger.warning(
-                "The zmq request transport is deprecated and will be removed "
-                "in a future release. Start the server with --transport grpc "
-                "and point clients at grpc://host:port. See %s",
-                ZMQ_MIGRATION_DOC_URL,
-            )
         server: RequestServer = create_request_server(
             modules_for_service(components.modules, "worker"),
             mp_config,
@@ -491,8 +489,7 @@ def _start_cache_server(
         startup_resources.callback(server.close)
 
         logger.info(
-            "LMCache %s cache server is running on %s:%d",
-            transport,
+            "LMCache gRPC cache server is running on %s:%d",
             mp_config.host,
             mp_config.port,
         )

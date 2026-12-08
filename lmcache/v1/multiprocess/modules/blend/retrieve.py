@@ -28,8 +28,8 @@ from lmcache.v1.common.custom_types import (
     IPCCacheServerKey,
 )
 from lmcache.v1.common.logging import init_logger
+from lmcache.v1.common.memory_management import uses_native_pinned_dma
 from lmcache.v1.distributed.api import ObjectKey
-from lmcache.v1.memory_allocators.lazy_memory_allocator import LazyMemoryAllocator
 from lmcache.v1.mp_observability.event import Event, EventType
 from lmcache.v1.multiprocess.engine_context import finish_lookup_read
 from lmcache.v1.multiprocess.modules.blend.read_set import (
@@ -46,6 +46,9 @@ from lmcache.v1.multiprocess.modules.blend.rope import (
 from lmcache.v1.multiprocess.native_completion import submit_callback_to_stream
 from lmcache.v1.multiprocess.request_handler import HandlerType, request_handler
 from lmcache.v1.platform.base.cache_context import BaseCacheContext
+from lmcache.v1.server_common.memory.allocators.lazy_memory_allocator import (
+    LazyMemoryAllocator,
+)
 
 logger = init_logger(__name__)
 
@@ -350,10 +353,10 @@ class RetrieveMixin:
         pairs = [pair for run in runs for pair in run]
         if not pairs:
             return None
-        # Native staging requires the lazy-allocator (pin-chunked) host path.
+        # Native staging requires native-pinned host memory objects.
         for _, chunk_objs in pairs:
             for memory_obj in chunk_objs:
-                if not isinstance(memory_obj.parent(), LazyMemoryAllocator):
+                if not uses_native_pinned_dma(memory_obj.parent()):
                     return None
 
         # Specs are invariant per registration except the slot-mapping fields:
