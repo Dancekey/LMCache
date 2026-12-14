@@ -16,6 +16,7 @@ from __future__ import annotations
 
 # Standard
 from collections.abc import Callable
+from functools import cached_property
 from typing import ClassVar
 import ctypes
 import math
@@ -34,6 +35,24 @@ import lmcache.lmcache_native as lmcache_native
 
 #: Chunks per kernel launch, matching the CUDA kernel's limit.
 MAX_CHUNKS_PER_LAUNCH = 4
+
+
+class _PcieInfo(ctypes.Structure):
+    """Layout of DCMI's dcmi_pcie_info_all."""
+
+    _fields_ = [
+        ("ids", ctypes.c_uint * 4),
+        ("domain", ctypes.c_int),
+        ("bus", ctypes.c_uint),
+        ("device", ctypes.c_uint),
+        ("function", ctypes.c_uint),
+        ("reserved", ctypes.c_ubyte * 32),
+    ]
+
+
+def _check_topology_call(name: str, code: int) -> None:
+    if code:
+        raise RuntimeError(f"{name} failed with {code}. Set explicit numa_sizes_gb.")
 
 
 def _synchronize_npu_stream_pointer(stream_ptr: int) -> None:
@@ -77,6 +96,52 @@ class NpuDeviceOps(DeviceOps):
     def __init__(self) -> None:
         super().__init__()
         self._block_transfer_kernel: Callable[..., None] | None = None
+
+    @cached_property
+    def _dcmi(self) -> ctypes.CDLL:
+        driver = ctypes.CDLL("libdcmi.so")
+        _check_topology_call("dcmi_init", driver.dcmi_init())
+        return driver
+
+    def get_gpu_pci_bus_id(self, device_id: int = 0) -> str:
+        """Resolve a visible NPU ordinal to its physical PCI address.
+
+        Args:
+            device_id: Process-visible ordinal, possibly remapped by CANN.
+
+        Returns:
+            The PCI domain, bus, device and function used by Linux sysfs.
+
+        Raises:
+            RuntimeError: The runtime or driver cannot provide PCI topology.
+        """
+        physical = ctypes.c_int(-1)
+        card = ctypes.c_int(-1)
+        chip = ctypes.c_int(-1)
+        info = _PcieInfo()
+        try:
+            runtime = ctypes.CDLL("libascendcl.so")
+            _check_topology_call(
+                "aclrtGetPhyDevIdByUserDevId",
+                runtime.aclrtGetPhyDevIdByUserDevId(device_id, ctypes.byref(physical)),
+            )
+            _check_topology_call(
+                "dcmi_get_card_id_device_id_from_phyid",
+                self._dcmi.dcmi_get_card_id_device_id_from_phyid(
+                    ctypes.byref(card), ctypes.byref(chip), physical.value
+                ),
+            )
+            _check_topology_call(
+                "dcmi_get_device_pcie_info_v2",
+                self._dcmi.dcmi_get_device_pcie_info_v2(
+                    card.value, chip.value, ctypes.byref(info)
+                ),
+            )
+        except (OSError, AttributeError) as exc:
+            raise RuntimeError(
+                "NPU PCI discovery requires CANN and DCMI. Set explicit numa_sizes_gb."
+            ) from exc
+        return f"{info.domain:04x}:{info.bus:02x}:{info.device:02x}.{info.function:x}"
 
     def ensure_native(self) -> None:
         """Load and bind the in-tree ``lmcache.npu_ops`` extension.

@@ -33,6 +33,30 @@ write those aliases concurrently. GDS uses
 an ephemeral slab that is cleared at initialization; it does not restore
 cached objects after a server restart.
 
+**NUMA placement for lazy DRAM**
+
+On Linux, opt in per pool with ``numa_sizes_gb``. Omit the field to keep
+the usual allocation behavior. Both forms require lazy allocation, host
+registration support, ``libnuma.so.1`` and permission to call ``mbind``.
+
+.. code-block:: bash
+
+   lmcache server --eviction-policy LRU \
+       --l1-manager '{"type":"DRAM","tag":"dram","size_gb":64,"init_size_gb":4,"numa_sizes_gb":"auto"}'
+
+   lmcache server --eviction-policy LRU \
+       --l1-manager '{"type":"DRAM","tag":"dram","size_gb":64,"numa_sizes_gb":{"0":48,"1":16}}'
+
+Auto weights memory nodes by visible device count using PCI topology and
+the server thread's allowed memory nodes. On Ascend, auto discovery requires
+the CANN runtime and DCMI driver APIs. Use explicit quotas when PCI
+topology is unavailable or free memory varies by node. Quotas must be
+positive multiples of 0.0625 GiB (64 MiB) and sum to ``size_gb``. Omitted
+nodes receive no memory. Both modes require ``align_bytes`` at most 64 MiB.
+Neither form routes requests by worker ID.
+The initial prefix follows ``init_size_gb``. If registration later fails,
+the server logs the error and keeps only the successfully registered prefix.
+
 Use these combinations of ``--l1-manager`` arguments for the six profiles:
 
 .. list-table::
