@@ -131,7 +131,7 @@ class LazyMemoryAllocator(MemoryAllocatorInterface):
 
         # Whether using NUMA allocation
         self._use_numa = numa_mapping is not None
-        # Currently pinned size, only accessed by the expansion thread
+        # Expansion cursor, including chunks using pageable fallback
         self._curr_size = align_to(init_size, self.PIN_CHUNK_SIZE)
         # Final size of the allocation, only accessed by the expansion thread
         self._final_size = align_to(final_size, self.PIN_CHUNK_SIZE)
@@ -143,6 +143,8 @@ class LazyMemoryAllocator(MemoryAllocatorInterface):
                 "pinning. LazyMemoryAllocator requires pinned memory."
             )
 
+        # A failed pin leaves a permanent gap, even if later pins succeed.
+        self._pinned_prefix = 0
         # List of (ptr, size) for pinned memory chunks
         self._pin_record: list[tuple[int, int]] = []
 
@@ -316,6 +318,7 @@ class LazyMemoryAllocator(MemoryAllocatorInterface):
         # Stop the background expansion thread
         self._stop_expand.set()
         self._expand_thread.join()
+        self._pinned_prefix = 0
 
         if self._placed:
             with self._close_lock:
@@ -349,6 +352,10 @@ class LazyMemoryAllocator(MemoryAllocatorInterface):
         if self._placed and not self._buffer.numel():
             raise RuntimeError("NUMA L1 is closed")
         return self._buffer
+
+    def get_pinned_prefix_size(self) -> int:
+        """Return the committed bytes pinned continuously from the arena base."""
+        return min(self.get_address_manager().get_heap_size(), self._pinned_prefix)
 
     def get_address_manager(self) -> AddressManager:
         """
@@ -422,6 +429,8 @@ class LazyMemoryAllocator(MemoryAllocatorInterface):
             )
         else:
             self._pin_record.append((ptr, size))
+            if offset == self._pinned_prefix:
+                self._pinned_prefix += size
 
     def _commit_expansion(self, expand_size: int) -> None:
         """
@@ -435,12 +444,13 @@ class LazyMemoryAllocator(MemoryAllocatorInterface):
         """
         percent = 100.0 * self._curr_size / self._final_size
         logger.info(
-            "LazyMemoryAllocator: Expanded %s MB pinned memory, "
-            "now total is %s MB / %s MB (%.1f%%)",
+            "LazyMemoryAllocator: Expanded heap by %s MiB, "
+            "now %s MiB / %s MiB (%.1f%%), pinned prefix %s MiB",
             expanded_since_last_log >> 20,
             self._curr_size >> 20,
             self._final_size >> 20,
             percent,
+            self._pinned_prefix >> 20,
         )
 
     def _expand_worker(self) -> None:
