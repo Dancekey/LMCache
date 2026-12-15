@@ -214,12 +214,9 @@ class L1MemoryManager:
             # TODO(ApostaC): need to test if the RDMA registration works
             # before the lazy expansion is finished
             buffer = self._allocator.get_underlying_buffer()
-            # Lazy expansion pins each new prefix before publishing it through
-            # AddressManager.sbrk(), so the current heap size is a stable
-            # registration snapshot even though ``size`` remains final capacity.
+            # Pageable fallback can grow the heap past the first failed pin.
             stable_registration_size = min(
-                self._size_in_bytes,
-                self._allocator.get_address_manager().get_heap_size(),
+                self._size_in_bytes, self._allocator.get_pinned_prefix_size()
             )
             if stable_registration_size <= 0:
                 stable_registration_size = None
