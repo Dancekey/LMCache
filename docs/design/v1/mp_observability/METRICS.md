@@ -28,7 +28,7 @@ When `ObservabilityConfig.grpc_metrics_enabled` resolves to true,
 `init_otel_metrics()` also registers gRPC Python's official OpenTelemetry
 observability plugin with the same `MeterProvider`. The MP server resolves the
 default (`None`) from the request transport: enabled for gRPC, the default
-transport, and disabled for the deprecated ZMQ. These metrics come from gRPC Core rather than the LMCache EventBus and
+transport. These metrics come from gRPC Core rather than the LMCache EventBus and
 therefore use the upstream `grpc.*` namespace instead of the `lmcache_mp.*`
 prefix. The integration depends on `grpcio-observability`, which upstream
 currently distributes for Linux.
@@ -117,7 +117,7 @@ The two loop counters distinguish "loop is alive" from "eviction fired" — impo
 
 ---
 
-## L1 Failure Metrics (LM-291 health monitoring)
+## L1 Failure Metrics (health monitoring)
 
 Tagged counters covering L1 allocation and read failures. The subscriber
 groups keys by `ObjectKey.model_name` to emit a `model_name` OTel
@@ -152,7 +152,7 @@ the timeout rate per class.
 
 **What it answers:** how often are operations timing out, and of which kind?
 Should stay near zero in healthy operation; a rising rate signals an
-overloaded or stuck MQ/transfer/adapter path.
+overloaded or stuck request/transfer/adapter path.
 
 ---
 
@@ -299,7 +299,7 @@ sum(rate(lmcache_mp_lookup_early_exit_requests_total[5m])) by (reason)
 
 ---
 
-## L2 Failure Metrics (LM-291 health monitoring)
+## L2 Failure Metrics (health monitoring)
 
 | OTel metric name | Prometheus name | Type | Source event | Calculation | Tags |
 |---|---|---|---|---|---|

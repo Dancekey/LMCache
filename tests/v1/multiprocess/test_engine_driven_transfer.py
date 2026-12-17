@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Standard
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import replace
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Callable, Protocol
@@ -32,6 +32,7 @@ from lmcache.v1.common.custom_types import (
 from lmcache.v1.common.transfer_context import EngineDrivenContextMetadata
 from lmcache.v1.distributed.api import MemoryLayoutDesc
 from lmcache.v1.mp_observability.event import Event, EventType
+from lmcache.v1.multiprocess.modules import server_transfer
 from lmcache.v1.multiprocess.modules.management import ManagementModule
 from lmcache.v1.platform.posix_shm import (
     shm_create_readwrite,
@@ -39,6 +40,7 @@ from lmcache.v1.platform.posix_shm import (
     shm_open_pool_as_mmap,
     shm_unlink,
 )
+from lmcache.v1.transport.errors import InvalidRequestError
 from lmcache.v1.transport.tensor_wire import (
     decode_tensors,
     encode_tensors,
@@ -1427,9 +1429,17 @@ def test_server_register_and_find_non_cuda_context_layout(
 ) -> None:
     """Ensure backend-agnostic registration stores metadata and lookup finds layout."""
     module, _, _, ctx = server_module_factory(chunk_size=16)
-    response = module.register_kv_cache_engine_driven_context(
-        _default_register_payload(instance_id=1, chunk_size=16, num_physical_slots=16)
+    payload = _default_register_payload(
+        instance_id=1, chunk_size=16, num_physical_slots=16
     )
+    response = module.register_kv_cache_engine_driven_context(
+        msgspec.structs.replace(payload, worker_set_id="")
+    )
+    module.register_kv_cache_engine_driven_context(payload)
+    with pytest.raises(InvalidRequestError, match="worker_set_id cannot change"):
+        module.register_kv_cache_engine_driven_context(
+            msgspec.structs.replace(payload, worker_set_id="p1")
+        )
     assert response.shm_name == ""
     assert response.pool_size == 0
 
@@ -1962,6 +1972,31 @@ def test_server_page_range_uses_registered_chunk_size(
 
     with pytest.raises(ValueError, match="outside the key's 4 chunks"):
         module.prepare_retrieve(_default_key(tokens=64), 2, 4, 1)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_inline_retrieve_holds_read_locks_while_encoding(fails: bool) -> None:
+    """The chunks alias L1 memory, so their read locks outlive the encoding."""
+    obj_key = _group_obj_key(0, 0)
+    storage = MagicMock()
+    storage.read_prefetched_results.return_value.__enter__.return_value = [
+        MagicMock(tensor=torch.zeros(2, 2))
+    ]
+    strategy = server_transfer.InlineTransferStrategy(storage)
+
+    def encode(_tensors: list[torch.Tensor]) -> bytes:
+        storage.finish_read_prefetched.assert_not_called()
+        if fails:
+            raise ValueError("encode failed")
+        return b"data"
+
+    with patch.object(server_transfer, "encode_tensors", side_effect=encode):
+        with pytest.raises(ValueError) if fails else nullcontext():
+            strategy.prepare_retrieve(
+                _default_key(), 2, lambda _key, _hasher: [obj_key], MagicMock()
+            )
+
+    storage.finish_read_prefetched.assert_called_once_with([obj_key], l1_owners=None)
 
 
 @pytest.mark.parametrize("failure", ["miss", "raise"])
