@@ -112,6 +112,9 @@ jobs:
               - '.github/scripts/download_model.sh'
               - '.github/scripts/download_gh_release_model.sh'
               - '.github/scripts/run-cpu-e2e-validation.sh'
+              - '.buildkite/k3_tests/multiprocess/scripts/workloads/**'
+              - '.buildkite/k3_tests/multiprocess/scripts/engines/vllm.sh'
+              - '.buildkite/k3_tests/multiprocess/scripts/stop-processes.py'
               - '!operator/**'
 
   cpu-device-test:
@@ -195,8 +198,12 @@ jobs:
       LMCACHE_TRACK_USAGE: "false"
 
     steps:
+      # Ahead of the repo-wide v2.14.0 pin on purpose (#7099): on ubuntu-22.04,
+      # v2.14.0 intermittently breaks Checkout and then hangs in its post
+      # step until GitHub drops the runner about an hour later. v2.22.3+
+      # works around GitHub's DNS resolver / outbound proxy experiment.
       - name: Harden Runner
-        uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -362,12 +369,13 @@ jobs:
           VLLM_PORT_E2E=18002 \
             bash .github/scripts/cpu_device_test.sh vllm_e2e
 
-      - name: Upload logs on failure
-        if: failure()
+      - name: Upload CPU logs and recovery evidence
+        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: cpu-device-logs-${{ matrix.os }}-${{ matrix.model.name }}-${{ matrix.request_transport }}
           path: |
+            /tmp/build_*_artifacts/**
             /tmp/cpu_device_*.log
           if-no-files-found: ignore
 
